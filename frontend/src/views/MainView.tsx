@@ -1775,6 +1775,7 @@ export class MainView extends Component<MainProps, MainState> {
                   }}
                 >
                   <ToepadPanels
+                    key={currentImage?.imageSets.original}
                     imageURL={this.state.currentImageURL}
                     imageWidth={this.state.imageWidth}
                     imageHeight={this.state.imageHeight}

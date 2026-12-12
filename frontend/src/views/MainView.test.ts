@@ -1,6 +1,8 @@
 import * as d3 from "d3";
+import { Children, isValidElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ToepadPanels } from "../components/ToepadPanels";
 import { ApiService } from "../services/ApiService";
 import { SessionService } from "../services/SessionService";
 import type { ToepadRegion } from "../services/ToepadRegions";
@@ -505,6 +507,35 @@ describe("MainView Specimen Review & Verification Status", () => {
 
     return view;
   };
+
+  it("resets close-up drag and undo state only when the active scan changes", () => {
+    const view = createMockView();
+    view.context = { preference: "light", resolved: "light", setPreference: vi.fn() };
+    view.state.dataFetched = true;
+    view.state.isToepadGridOn = true;
+    function panelKey(tree: ReactNode): string | null {
+      for (const node of Children.toArray(tree)) {
+        if (!isValidElement<{ children?: ReactNode }>(node)) continue;
+        if (node.type === ToepadPanels) return node.key;
+        const nested = panelKey(node.props.children);
+        if (nested !== null) return nested;
+      }
+      return null;
+    }
+    vi.stubGlobal("window", { innerWidth: 1400 });
+    try {
+      const first = panelKey(view.render());
+      expect(first).not.toBeNull();
+      view.state.currentImageURL = "inverted1.jpg";
+      expect(panelKey(view.render())).toBe(first);
+      view.handleApproveAndNext();
+      const second = panelKey(view.render());
+      expect(second).not.toBeNull();
+      expect(second).not.toBe(first);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("handleApproveAndNext marks current image as verified and advances to next image", () => {
     const view = createMockView();

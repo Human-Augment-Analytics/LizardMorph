@@ -141,6 +141,41 @@ def upload(client, headers, image, **fields):
         'view_type': 'toepad', 'image': (io.BytesIO(image), 'specimen.jpg'), **fields})
 
 
+@pytest.mark.parametrize('other_view', ['dorsal', 'free'])
+def test_another_view_cannot_replace_a_toepad_source(client, production_app, other_view):
+    _, _, manager, _, image = production_app
+    headers = start(client)
+    sid = headers['X-Session-ID']
+    assert upload(client, headers, image, skip_prediction='true').status_code == 200
+    original = Path(manager.get_session(sid)['upload_folder']) / 'specimen.jpg'
+
+    response = upload(client, headers, b'replacement', view_type=other_view, skip_prediction='true')
+    assert response.status_code == 409
+    assert original.read_bytes() == image
+    assert manager.get_metadata(sid)['image_views']['specimen.jpg'] == 'toepad'
+
+
+def test_free_mode_can_still_replace_its_own_upload(client, production_app):
+    _, _, manager, _, image = production_app
+    headers = start(client)
+    for content in [image, image + b'new']:
+        response = upload(client, headers, content, view_type='free', skip_prediction='true')
+        assert response.status_code == 200
+        assert 'error' not in response.get_json()[0]
+    directory = Path(manager.get_session(headers['X-Session-ID'])['upload_folder'])
+    assert (directory / 'specimen.jpg').read_bytes() == image + b'new'
+
+
+def test_failed_toepad_upload_can_be_retried_under_the_same_name(client, production_app):
+    _, state, _, _, image = production_app
+    write_state(state, FIRST)
+    headers = start(client)
+    assert upload(client, headers, b'bad image').get_json()[0]['error']
+    retry = upload(client, headers, image)
+    assert retry.status_code == 200
+    assert retry.get_json()[0]['model_provenance']['model_id'] == FIRST
+
+
 def test_actual_upload_and_reprocessing_keep_pinned_model_after_default_flip(client, production_app):
     app_mod, state, manager, resolved, image = production_app
     write_state(state, FIRST)

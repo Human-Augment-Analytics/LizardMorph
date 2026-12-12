@@ -393,6 +393,19 @@ describe("SVGViewer landmark drag interaction (dragstarted)", () => {
 });
 
 describe("SVGViewer zoom transform synchronization", () => {
+  it("resets D3 pointer coordinates when changing a zoomed scan in edit mode", () => {
+    const zoomed = d3.zoomIdentity.translate(100, 40).scale(5);
+    const prev = createDefaultProps({ isEditMode: true, zoomTransform: zoomed });
+    const viewer = new SVGViewer({ ...prev, currentImageURL: "/next.jpg", zoomTransform: d3.zoomIdentity });
+    const svg = { __zoom: zoomed, querySelector: () => null } as unknown as SVGSVGElement;
+    viewer.svgRef.current = svg;
+    viewer.zoomRef.current = d3.zoom<SVGSVGElement, unknown>().extent([[0, 0], [800, 600]]);
+
+    viewer.componentDidUpdate(prev);
+
+    expect(d3.zoomTransform(svg).invert([240, 160])).toEqual([240, 160]);
+  });
+
   it("syncs zoom transform on componentDidUpdate when switching to edit mode", () => {
     const prevProps = createDefaultProps({ isEditMode: false });
     const nextTransform = d3.zoomIdentity.translate(100, 50).scale(2);

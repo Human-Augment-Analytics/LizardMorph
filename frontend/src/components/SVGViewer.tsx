@@ -386,8 +386,9 @@ export class SVGViewer extends Component<SVGViewerProps, SVGViewerState> {
       imageElement.attr("xlink:href", this.props.currentImageURL);
     }
     
-    // Apply the stored zoom transform to preserve zoom state in both modes
-    if (this.props.zoomTransform && this.props.zoomTransform !== d3.zoomIdentity) {
+    // D3 keeps its transform on the SVG across scans. Reset it to identity
+    // for a new specimen so the next drag uses the visible coordinates.
+    if (this.props.zoomTransform) {
       if (this.zoomRef.current) {
         svg.call(this.zoomRef.current.transform, this.props.zoomTransform);
       } else {

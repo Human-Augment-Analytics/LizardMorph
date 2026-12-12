@@ -457,11 +457,12 @@ class SessionManager:
         except Exception as e:
             logger.error(f"Error saving metadata for session {session_id}: {e}")
 
-    def update_image_view_type(self, session_id: str, filename: str, view_type: str):
-        """Update the view type for a specific image in the session metadata."""
-        metadata = self.get_metadata(session_id)
-        if "image_views" not in metadata:
-            metadata["image_views"] = {}
-        
-        metadata["image_views"][filename] = view_type
-        self.save_metadata(session_id, metadata)
+    def update_image_view_type(self, session_id: str, filename: str, view_type: str, *, only_if_missing=False):
+        """Keep concurrent uploads from dropping one another's view assignments."""
+        with self._session_lock:
+            metadata = self.get_metadata(session_id)
+            views = metadata.setdefault("image_views", {})
+            if only_if_missing and filename in views:
+                return
+            views[filename] = view_type
+            self.save_metadata(session_id, metadata)

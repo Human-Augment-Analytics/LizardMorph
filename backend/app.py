@@ -1670,21 +1670,26 @@ def upload():
                     session_data["inverted_folder"], f"inverted_{unique_name}"
                 )
 
-                if view_type.lower() in ("toepad", "toepads"):
-                    # Protect existing scans across tabs and extension aliases.
-                    try:
-                        with open(image_path, "xb") as target:
-                            image.save(target)
-                    except FileExistsError:
+                # All views share the same uploads folder. Only replace a file if
+                # both uploads are known to belong to non-Toepad views.
+                is_toepad = view_type.lower() in ("toepad", "toepads")
+                try:
+                    target = open(image_path, "xb")
+                except FileExistsError:
+                    views = session_manager.get_metadata(session_id).get("image_views", {})
+                    previous = views.get(unique_name)
+                    if is_toepad or not previous or previous.lower() in ("toepad", "toepads"):
                         return jsonify({"error": f"{unique_name} already exists. Rename the scan before uploading."}), 409
-                else:
-                    image.save(image_path)
-
-                # Update session metadata with view type for this image
-                session_manager.update_image_view_type(session_id, unique_name, view_type)
+                    target = open(image_path, "wb")
 
                 # Process images with memory cleanup
+                reserved_scan = None
                 try:
+                    with target:
+                        if is_toepad:
+                            reserved_scan = os.fstat(target.fileno())
+                        image.save(target)
+                    session_manager.update_image_view_type(session_id, unique_name, view_type)
                     xray_preprocessing.process_single_image(image_path, processed_path)
                     visual_individual_performance.invert_single_image(
                         image_path, inverted_path
@@ -1873,6 +1878,14 @@ def upload():
                     })
                     # Continue with next image instead of failing completely
                     continue
+                finally:
+                    if reserved_scan is not None and all_data and all_data[-1].get("error"):
+                        # Permit a retry without deleting a newer scan after Clear History.
+                        try:
+                            if os.path.samestat(reserved_scan, os.stat(image_path)):
+                                os.unlink(image_path)
+                        except FileNotFoundError:
+                            pass
 
         return jsonify(all_data)
 
@@ -2234,9 +2247,6 @@ def process_existing():
 
         image_path = os.path.join(session_data["upload_folder"], filename)
         
-        # Update session metadata with view type for this image (in case it wasn't set during upload)
-        session_manager.update_image_view_type(session_id, filename, view_type)
-        
         if not os.path.exists(image_path):
             return (
                 jsonify(
@@ -2244,6 +2254,9 @@ def process_existing():
                 ),
                 404,
             )
+
+        # Reprocessing a file must not change which view owns the original.
+        session_manager.update_image_view_type(session_id, filename, view_type, only_if_missing=True)
 
         # Create export directory for this processing
         export_dir = export_handler.create_export_directory(filename)
