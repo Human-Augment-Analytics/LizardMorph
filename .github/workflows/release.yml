@@ -49,7 +49,7 @@ jobs:
   build-mac:
     if: ${{ inputs.platform != 'linux' }}
     needs: validate-release
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       matrix:
         include: ${{ fromJSON(inputs.platform == 'mac-intel'
@@ -59,15 +59,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: 06b91facaa976d2089a7fa4273d46258eee9b59e
+      - name: Confirm release source
+        run: test "$(git rev-parse HEAD)" = "06b91facaa976d2089a7fa4273d46258eee9b59e"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           architecture: ${{ matrix.arch }}
-
-      - name: Install system dependencies
-        run: brew install cmake
 
       - name: Download model files
         run: |
@@ -140,6 +141,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: 06b91facaa976d2089a7fa4273d46258eee9b59e
+      - name: Confirm release source
+        run: test "$(git rev-parse HEAD)" = "06b91facaa976d2089a7fa4273d46258eee9b59e"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
