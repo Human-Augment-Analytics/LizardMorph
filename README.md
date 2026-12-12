@@ -7,6 +7,16 @@ This app is built on the machine learning toolbox ml-morph. This app has a pre-t
 To learn more about the ml-morph toolbox: 
 Porto, A. and Voje, K.L., 2020. ML‐morph: A fast, accurate and general approach for automated detection and landmarking of biological structures in images. Methods in Ecology and Evolution, 11(4), pp.500-512.
 
+## Review a batch of toepad scans
+
+1. Choose **Toepad View** and **Upload Toepad Scans**. Give each scan a distinct filename stem. For example, `A.png` and `A.jpg` would share the same stored name.
+2. Turn **Toepad Grid** on. Click a digit to center it on the full image, or use its enlarge button to inspect it in a dialog. **Edit Points** lets you drag a landmark in either view. Hold Shift or Alt to pan or zoom while editing. Use Ctrl+Z or ⌘Z to undo.
+3. Check **Needs Review** for missing digits or detection confidence below 0.50. Confirm the ruler and the points on each digit. **Approve & Next** verifies the current specimen and advances through loaded images. Space or Enter does the same outside edit mode when no control has focus. Moving a verified landmark returns the specimen to **Needs Review**.
+4. If the [optional card reader](docs/card-ocr.md) is configured, use **Read ID card** to check the new collection form against its OCR draft. The printed specimen number and the form's recapture ID are separate. Approving landmarks does not validate the card.
+5. Choose **Export All Data** before leaving. Edits, approvals and card readings are kept in the open editor. Restoring uploaded images does not restore this review state.
+
+The ZIP includes `review.csv` for every loaded specimen and `measurements.csv` with review status. TPS keeps predictor order. Use `landmarks.csv` to match each TPS row to its on-screen number. The standard model reserves 1–2 for the 10 mm ruler, 3–11 for the upper finger, 12–20 for the upper toe, 21–29 for the lower finger and 30–38 for the lower toe. Missing digits leave gaps. Check **More… → Measurements** before interpreting distances. With the default settings, missing ruler points yield `N/A`.
+
 ## Researcher handoff
 
 Start with the [research handoff guide](docs/RESEARCH_HANDOFF.md) for validation

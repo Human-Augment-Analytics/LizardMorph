@@ -10,3 +10,34 @@ th, td {
     padding-left: 1rem;
     padding-right: 1rem;
 }
+/* Leave room for both rows of close-ups on laptop screens. */
+@media (min-width: 1120px) {
+  .toepad-workspace .analysis-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 10px 0 !important;
+  }
+  .toepad-workspace .analysis-info {
+    position: static !important;
+    order: 2;
+    min-width: 0 !important;
+    padding: 6px 12px !important;
+    font-size: 13px;
+  }
+  .toepad-workspace .analysis-info p { margin: 0 !important; }
+  .toepad-workspace .analysis-main {
+    flex: 1;
+    margin: 0 !important;
+    padding: 0 !important;
+    gap: 12px !important;
+  }
+  .toepad-workspace .analysis-actions {
+    width: auto !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 8px !important;
+    white-space: nowrap;
+  }
+}

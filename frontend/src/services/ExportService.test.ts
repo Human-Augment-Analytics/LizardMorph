@@ -215,3 +215,56 @@ describe("ExportService measurement CSV", () => {
     );
   });
 });
+
+it("keeps original uploads, landmark order, card drafts and corrections traceable after renaming", async () => {
+  const { ApiService } = await import("./ApiService");
+  const { ExportService } = await import("./ExportService");
+  const JSZip = (await import("jszip")).default;
+  const send = vi.spyOn(ApiService, "exportScatterData").mockResolvedValue({ image_urls: [] });
+  const save = vi.spyOn(ExportService, "downloadFile").mockResolvedValue();
+  const coords = [{ id: 20, x: 5, y: 4 }, { id: 0, x: 0, y: 0 }];
+  const scan = { scan_id: "a", status: "ok", fields: [], values: { day: 1 } };
+  try {
+    await ExportService.exportAllData([{
+      name: "123.jpg", sourceName: "a.jpg", coords, imageSets: { original: "a" },
+      reviewStatus: "verified", card: {
+        scan, card_image: "data:image/png;base64,private",
+        entries: { day: "2", cb_f: false, cb_m: null, notes: "a,b" },
+      },
+    }], 0, coords, coords, async () => new Uint8Array([1]) as unknown as Blob, [], SCALE_SETTINGS);
+    expect(send).toHaveBeenCalledWith({ name: "a.jpg", coords });
+    const zip = await JSZip.loadAsync(await save.mock.calls[0][0].arrayBuffer());
+    const read = (name: string) => zip.file(name)!.async("string");
+    expect(await read("123.tps")).toContain("IMAGE=123");
+    expect(await read("landmarks.csv")).toContain("123.jpg,1,21\n123.jpg,2,1");
+    expect(await read("review.csv")).toContain("123.jpg,a.jpg,verified");
+    expect(await read("measurements.csv")).toContain("123.jpg,verified,21,1");
+    expect(await read("cards.csv")).toContain('123.jpg,a,2,false,uncertain,"a,b"');
+    const [card] = JSON.parse(await read("cards.json"));
+    expect(card.scan.values.day).toBe(1);
+    expect(card.entries.day).toBe("2");
+    expect(card).not.toHaveProperty("card_image");
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("exports a card without creating a fictitious zero-landmark TPS or requesting annotation", async () => {
+  const { ApiService } = await import("./ApiService");
+  const { ExportService } = await import("./ExportService");
+  const JSZip = (await import("jszip")).default;
+  const send = vi.spyOn(ApiService, "exportScatterData");
+  const save = vi.spyOn(ExportService, "downloadFile").mockResolvedValue();
+  try {
+    await ExportService.exportAllData([{
+      name: "form.jpg", coords: [], imageSets: { original: "a" }, reviewStatus: "needs_review",
+      card: { scan: { scan_id: "form", status: "ok", fields: [], values: null }, entries: { cb_f: true } },
+    }], 0, [], [], vi.fn(), [], SCALE_SETTINGS);
+    expect(send).not.toHaveBeenCalled();
+    const zip = await JSZip.loadAsync(await save.mock.calls[0][0].arrayBuffer());
+    expect(zip.file("form.tps")).toBeNull();
+    expect(await zip.file("cards.csv")!.async("string")).toContain("form.jpg,form,true");
+  } finally {
+    vi.restoreAllMocks();
+  }
+});

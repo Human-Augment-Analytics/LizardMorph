@@ -72,6 +72,9 @@ def test_server_and_client_upper_digit_coordinate_parity(monkeypatch, tmp_path):
     assert utils.predictions_to_xml_single_from_client_annotations(
         **kwargs, output=str(client), client_ann=ann) == 1
     assert ET.parse(server).find('.//part').attrib == ET.parse(client).find('.//part').attrib
+    from visual_individual_performance import parse_xml_for_frontend
+    for path in (server, client):
+        assert parse_xml_for_frontend(path)["bounding_boxes"][0]["confidence"] == pytest.approx(.95)
     point = ET.parse(client).find('.//part')
     assert abs(int(point.get('x')) - 100) <= 1
     assert abs(int(point.get('y')) - 129) <= 1
@@ -141,3 +144,31 @@ def test_unknown_model_protocols_are_rejected():
         DetectorConfig(artifact='model.onnx', inference_protocol='typo')
     with pytest.raises(ValueError, match='landmark preprocessing'):
         ClassConfig(id=0, name='toe', preprocessing='typo')
+
+
+def test_package_loader_and_predictor_use_the_same_ort_class(monkeypatch):
+    import app as packaged_app
+    # Exercise both import contexts without registering Flask metrics twice.
+    monkeypatch.setattr(packaged_app, "__package__", "backend")
+    from backend.ort_inference import OrtYoloDetector
+    monkeypatch.setattr(OrtYoloDetector, "__init__", lambda self, path: None)
+    assert isinstance(packaged_app._ort_detector("model.onnx"), OrtYoloDetector)
+
+    monkeypatch.setattr(packaged_app, "__package__", "")
+    monkeypatch.setattr(ort_inference.OrtYoloDetector, "__init__", lambda self, path: None)
+    assert isinstance(packaged_app._ort_detector("model.onnx"), ort_inference.OrtYoloDetector)
+
+
+def test_extension_alias_does_not_replace_existing_toepad_scan(client):
+    import io
+    import uuid
+    from pathlib import Path
+    import app
+
+    session_id = str(uuid.uuid4())
+    original = Path(app.get_session_folders(session_id)["upload_folder"]) / "A.jpg"
+    original.write_bytes(b"original")
+    result = client.post("/data", headers={"X-Session-ID": session_id},
+                         data={"view_type": "toepad", "image": (io.BytesIO(b"other"), "A.png")})
+    assert result.status_code == 409
+    assert original.read_bytes() == b"original"

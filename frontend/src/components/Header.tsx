@@ -6,6 +6,7 @@ import lizard_logo from "../assets/lizard.svg";
 interface HeaderProps {
   lizardCount: number;
   loading: boolean;
+  sessionReady?: boolean;
   dataFetched: boolean;
   dataError: Error | null;
   selectedViewType: string;
@@ -57,15 +58,16 @@ export class Header extends Component<HeaderProps, HeaderState> {
     const { isMenuOpen } = this.state;
     const isFree = selectedViewType === "free";
     const isCustom = selectedViewType === "custom";
-    const uploadLabel = loading
+    const uploadLabel = this.props.sessionReady === false ? "Connecting…" : loading
       ? "Uploading..."
+      : selectedViewType === "toepads" ? "Upload Toepad Scans"
       : (isFree || isCustom)
         ? "Upload Images"
         : "Upload X-Ray Images";
 
     return (
-      <div style={styles.header}>
-        <div style={styles.infoBox}>
+      <div className="analysis-header" style={styles.header}>
+        <div className="analysis-info" style={styles.infoBox}>
           <div style={styles.infoBoxContent}>
             <p style={styles.infoBoxParagraph}>
               Made with ❤️ by the Human Augmented Analytics Group (HAAG)
@@ -78,7 +80,7 @@ export class Header extends Component<HeaderProps, HeaderState> {
             </p>
             <div style={styles.infoBoxLinkRow}>
               <a
-                href="https://github.com/Human-Augment-Analytics/Lizard-CV-Web-App"
+                href="https://github.com/Human-Augment-Analytics/LizardMorph"
                 target="_blank"
                 rel="noopener noreferrer"
                 style={styles.infoBoxLink}
@@ -97,13 +99,13 @@ export class Header extends Component<HeaderProps, HeaderState> {
             </div>
           </div>
         </div>
-        <div style={styles.mainContent}>
-          <div style={styles.buttonContainer}>
+        <div className="analysis-main" style={styles.mainContent}>
+          <div className="analysis-actions" style={styles.buttonContainer}>
             <label
               htmlFor="file-upload"
               style={{
                 ...styles.uploadButton,
-                ...(loading ? styles.uploadButtonDisabled : {}),
+                ...(loading || this.props.sessionReady === false ? styles.uploadButtonDisabled : {}),
               }}
             >
               {uploadLabel}
@@ -115,7 +117,7 @@ export class Header extends Component<HeaderProps, HeaderState> {
               onChange={onUpload}
               style={{ display: "none" }}
               multiple
-              disabled={loading}
+              disabled={loading || this.props.sessionReady === false}
             />
             <button
               onClick={onExportAll}
@@ -223,7 +225,7 @@ export class Header extends Component<HeaderProps, HeaderState> {
             </p>
           </div>
 
-          <div style={styles.rightSpacer}></div>
+          {selectedViewType !== "toepads" && <div style={styles.rightSpacer} />}
         </div>
 
         {dataError && (

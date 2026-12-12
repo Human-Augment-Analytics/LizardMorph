@@ -1,3 +1,6 @@
+import { identifyToepadPoints } from "../services/ToepadRegions";
+import { CardReader } from "../components/CardReader";
+import type { CardResult } from "../services/CardReader";
 import React, { Component, createRef } from "react";
 import * as d3 from "d3";
 
@@ -19,13 +22,17 @@ import { MeasurementsAndScalePanel } from "../components/MeasurementsAndScalePan
 import { SessionInfo } from "../components/SessionInfo";
 import { getMainViewStyles } from "./MainView.style";
 import { ThemeContext } from "../contexts/theme";
-import { SVGViewer } from "../components/SVGViewer";
+import { SVGViewer, computeZoomTransformForCrop } from "../components/SVGViewer";
+import type { ToepadRegion } from "../services/ToepadRegions";
 import { ApiService } from "../services/ApiService";
 import { SessionService } from "../services/SessionService";
 import { extractIdFromImageUrl } from "../services/IdOcrService";
 import { ExportService } from "../services/ExportService";
 import { FreePredictorPanel } from "../components/FreePredictorPanel";
+import { ToepadPanels } from "../components/ToepadPanels";
 import type { PredictorMeta } from "../services/ApiService";
+import type { ReviewStatus } from "../models/UploadHistoryItem";
+import { determineInitialReviewStatus } from "../services/ReviewStatusService";
 
 interface MainState {
   editRevision: number;
@@ -50,6 +57,7 @@ interface MainState {
   imageSet: ImageSet;
   lizardCount: number;
   zoomTransform: d3.ZoomTransform;
+  activeToepadSlotLabel: string | null;
   scaleSettings: ScaleSettings;
   measurements: Measurement[];
   isEditMode: boolean;
@@ -65,14 +73,14 @@ interface MainState {
   isDeletePredictorModalOpen: boolean;
   toepadPredictorType: string;
   currentBoundingBoxes: BoundingBox[];
-  extractedId: string | null;
-  extractedIdConfidence: number | null;
   availablePredictors: PredictorMeta[];
   freePredictorId: string | null;
   predictorsLoading: boolean;
   predictorsError: string | null;
   isFreePredictorPanelOpen: boolean;
   selectedModelName: string | null;
+  isToepadGridOn: boolean;
+  isHistoryCollapsed: boolean;
 }
 
 interface MainProps {
@@ -86,6 +94,7 @@ export class MainView extends Component<MainProps, MainState> {
   declare context: React.ContextType<typeof ThemeContext>;
   readonly svgRef = createRef<SVGSVGElement>();
   readonly zoomRef = createRef<d3.ZoomBehavior<SVGSVGElement, unknown>>();
+  readonly svgViewerRef = createRef<SVGViewer>();
   state: MainState = {
     editRevision: 0,
     exportedRevision: 0,
@@ -113,6 +122,7 @@ export class MainView extends Component<MainProps, MainState> {
     },
     lizardCount: 0,
     zoomTransform: d3.zoomIdentity,
+    activeToepadSlotLabel: null,
     scaleSettings: {
       pointAId: 0,
       pointBId: 1,
@@ -130,20 +140,26 @@ export class MainView extends Component<MainProps, MainState> {
     isDeletePredictorModalOpen: false,
     toepadPredictorType: "toe",
     currentBoundingBoxes: [],
-    extractedId: null,
-    extractedIdConfidence: null,
     availablePredictors: [],
     freePredictorId: null,
     predictorsLoading: false,
     predictorsError: null,
     isFreePredictorPanelOpen: this.props.selectedViewType === "free",
     selectedModelName: null,
+    isToepadGridOn: false,
+    isHistoryCollapsed: false,
   };
   componentDidMount(): void {
+    if (typeof window !== "undefined") {
+      window.addEventListener("keydown", this.handleGlobalKeyDown);
+    }
     this.initializeApp();
   }
 
   componentWillUnmount(): void {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("keydown", this.handleGlobalKeyDown);
+    }
     if (this.intervalId) {
       clearInterval(this.intervalId);
     }
@@ -207,7 +223,7 @@ export class MainView extends Component<MainProps, MainState> {
       this.refreshPredictors();
     }
     
-    if (prevState.images !== this.state.images) {
+    if (prevState.images.length !== this.state.images.length) {
       this.countUniqueImages();
     }
 
@@ -337,6 +353,23 @@ export class MainView extends Component<MainProps, MainState> {
     const files = e.target.files;
     if (!files || files.length === 0 || this.state.loading) return;
 
+    if (this.props.selectedViewType === "toepads") {
+      // The backend converts every extension to .jpg. Reserve both source
+      // and export names before starting any of the parallel uploads.
+      const names = new Set([
+        ...this.state.uploadHistory.map(item => item.name),
+        ...this.state.images.map(image => image.sourceName ?? image.name),
+      ].map(name => ExportService.baseName(name).toLowerCase()));
+      for (const file of Array.from(files)) {
+        const stem = ExportService.baseName(file.name).toLowerCase();
+        if (names.has(stem)) {
+          this.setState({ dataError: new Error(`Duplicate specimen name: ${file.name}. Rename the scan before uploading.`) });
+          return;
+        }
+        names.add(stem);
+      }
+    }
+
     this.setState({ loading: true, dataLoading: true, dataError: null });
     
     // Initialize progress for all files and add them to history
@@ -416,12 +449,20 @@ export class MainView extends Component<MainProps, MainState> {
             throw new Error(`No coordinates found for image: ${file.name}`);
           }
           
-          const coords = result.coords.map((coord, index: number) => ({
+          const rawPoints = result.coords.map((coord, index: number) => ({
             ...coord,
             id: coord.id !== undefined ? coord.id : index + 1,
           }));
+          const coords = this.props.selectedViewType === "toepads"
+            ? identifyToepadPoints(rawPoints, result.bounding_boxes ?? [])
+            : rawPoints;
 
-          const processedImage = {
+          const initialStatus = determineInitialReviewStatus(
+            this.props.selectedViewType,
+            result.bounding_boxes
+          );
+
+          const processedImage: ProcessedImage = {
             name: result.name,
             model_provenance: result.model_provenance,
             coords: coords,
@@ -429,6 +470,7 @@ export class MainView extends Component<MainProps, MainState> {
             imageSets,
             timestamp: new Date().toLocaleString(),
             boundingBoxes: result.bounding_boxes || [],
+            reviewStatus: this.props.selectedViewType === "toepads" ? initialStatus : undefined,
           };
           
           console.log("Processed image with bounding boxes:", {
@@ -457,6 +499,7 @@ export class MainView extends Component<MainProps, MainState> {
                     timestamp: processedImage.timestamp,
                     index: updatedImages.length - 1,
                     viewType: this.props.selectedViewType,
+                    reviewStatus: processedImage.reviewStatus,
                   }
                 : item
             );
@@ -499,7 +542,7 @@ export class MainView extends Component<MainProps, MainState> {
             };
           });
 
-          // Extract ID for toepad view type (only for the first/current image)
+          // OCR may finish after another specimen has been selected.
           if (this.props.selectedViewType === "toepads") {
             try {
               const idBox = processedImage.boundingBoxes?.find(
@@ -527,10 +570,11 @@ export class MainView extends Component<MainProps, MainState> {
                 const confidence = idResult.confidence ?? 0;
                 const extractedId = idResult.id;
 
-                this.setState({
-                  extractedId: extractedId,
-                  extractedIdConfidence: confidence,
-                });
+                this.setState(prev => ({
+                  images: prev.images.map(image => image.imageSets === imageSets
+                    ? { ...image, extractedId, extractedIdConfidence: confidence }
+                    : image),
+                }));
               }
             } catch (idErr) {
               console.warn("Failed to extract ID:", idErr);
@@ -540,6 +584,9 @@ export class MainView extends Component<MainProps, MainState> {
           console.error(`Error processing ${file.name}:`, err);
           // Update progress to show error state
           this.setState((prevState) => ({
+            uploadHistory: prevState.uploadHistory.filter(item =>
+              item.name !== file.name || item.timestamp !== "Uploading..."
+            ),
             uploadProgress: {
               ...prevState.uploadProgress,
               [file.name]: -1, // Use -1 to indicate error state
@@ -567,8 +614,10 @@ export class MainView extends Component<MainProps, MainState> {
   private readonly loadImage = (): void => {
     if (this.state.currentImageURL) {
       const img = new Image();
+      const url = this.state.currentImageURL;
 
       img.onload = () => {
+        if (url !== this.state.currentImageURL) return;
         console.log(
           "Image loaded successfully, dimensions:",
           img.width,
@@ -585,6 +634,7 @@ export class MainView extends Component<MainProps, MainState> {
       };
 
       img.onerror = (e) => {
+        if (url !== this.state.currentImageURL) return;
         console.error("Failed to load image:", e);
         this.setState({
           dataError: new Error(
@@ -801,7 +851,9 @@ export class MainView extends Component<MainProps, MainState> {
       } else {
         this.setState({ exportedRevision: editRevision });
         alert(
-          `Successfully downloaded ${result.successfulFiles} TPS file(s) and annotated image(s)`
+          this.props.selectedViewType === "toepads"
+            ? `Exported ${result.successfulFiles} specimen(s). See review.csv for landmark review status.`
+            : `Successfully downloaded ${result.successfulFiles} TPS file(s) and annotated image(s)`
         );
       }
     } catch (error) {
@@ -855,9 +907,9 @@ export class MainView extends Component<MainProps, MainState> {
         dataFetched: false,
         lizardCount: 0,
         currentBoundingBoxes: [],
-        extractedId: null,
-        extractedIdConfidence: null,
         selectedPoint: null,
+        activeToepadSlotLabel: null,
+        zoomTransform: d3.zoomIdentity,
         measurements: [],
         downloadData: [],
         selectedImageVersion: "original",
@@ -973,10 +1025,11 @@ export class MainView extends Component<MainProps, MainState> {
   private readonly changeCurrentImage = (index: number): void => {
     this.setState((prevState) => {
       if (index < 0 || index >= prevState.images.length) return prevState;
-      const updatedImages = [...prevState.images];
-      // Always save the current state of landmarks for the current image
-      updatedImages[prevState.currentImageIndex].coords = prevState.scatterData;
-      updatedImages[prevState.currentImageIndex].originalCoords = prevState.originalScatterData;
+      const updatedImages = prevState.images.map((image, i) =>
+        i === prevState.currentImageIndex
+          ? { ...image, coords: prevState.scatterData, originalCoords: prevState.originalScatterData }
+          : image
+      );
 
       // Load the last-saved state for the new image
       const newImage = updatedImages[index];
@@ -984,11 +1037,13 @@ export class MainView extends Component<MainProps, MainState> {
         ...prevState,
         images: updatedImages,
         currentImageIndex: index,
+        zoomTransform: d3.zoomIdentity,
         imageFilename: newImage.name,
         imageSet: newImage.imageSets,
-        currentImageURL: newImage.imageSets.original,
+        currentImageURL: newImage.imageSets[prevState.selectedImageVersion] || newImage.imageSets.original,
         needsScaling: true,
         selectedPoint: null,
+        activeToepadSlotLabel: null,
         scatterData: newImage.coords,
         originalScatterData: newImage.originalCoords || newImage.coords,
         currentBoundingBoxes: newImage.boundingBoxes || [],
@@ -1063,10 +1118,18 @@ export class MainView extends Component<MainProps, MainState> {
         this.props.modelId
       );
       const imageSets = await ApiService.fetchImageSet(filename);
-      const coords = result.coords.map((coord: Point, index: number) => ({
+      const rawPoints = result.coords.map((coord: Point, index: number) => ({
         ...coord,
         id: coord.id !== undefined ? coord.id : index + 1,
       }));
+      const coords = this.props.selectedViewType === "toepads"
+        ? identifyToepadPoints(rawPoints, result.bounding_boxes ?? [])
+        : rawPoints;
+
+      const initialStatus = determineInitialReviewStatus(
+        this.props.selectedViewType,
+        result.bounding_boxes
+      );
 
       const newImage: ProcessedImage = {
         name: filename,
@@ -1076,6 +1139,7 @@ export class MainView extends Component<MainProps, MainState> {
         imageSets,
         timestamp: "From uploads folder",
         boundingBoxes: result.bounding_boxes || [],
+        reviewStatus: this.props.selectedViewType === "toepads" ? initialStatus : undefined,
       };
 
       this.setState((prevState) => {
@@ -1090,6 +1154,7 @@ export class MainView extends Component<MainProps, MainState> {
           timestamp: "From uploads folder",
           index: updatedImages.length - 1,
           viewType: this.props.selectedViewType,
+          reviewStatus: this.props.selectedViewType === "toepads" ? initialStatus : undefined,
         };
 
         const updatedHistory = prevState.uploadHistory.map((item) =>
@@ -1101,6 +1166,8 @@ export class MainView extends Component<MainProps, MainState> {
           uploadHistory: updatedHistory,
           currentImageIndex: updatedImages.length - 1,
           imageFilename: filename,
+          zoomTransform: d3.zoomIdentity,
+          activeToepadSlotLabel: null,
           scatterData: coords,
           originalScatterData: JSON.parse(JSON.stringify(coords)),
           imageSet: imageSets,
@@ -1135,11 +1202,38 @@ export class MainView extends Component<MainProps, MainState> {
             const previous = previousPoints[index];
             return point.id !== previous.id || point.x !== previous.x || point.y !== previous.y;
           }));
+      const current = prevState.images[prevState.currentImageIndex];
+      const invalidate = landmarksChanged && current?.reviewStatus === "verified";
       return {
         scatterData,
         originalScatterData,
         editRevision: prevState.editRevision + Number(landmarksChanged),
+        images: landmarksChanged ? prevState.images.map((image, i) =>
+          i === prevState.currentImageIndex
+            ? { ...image, coords: scatterData, originalCoords: originalScatterData,
+                reviewStatus: invalidate ? "needs_review" as const : image.reviewStatus }
+            : image
+        ) : prevState.images,
+        uploadHistory: invalidate ? prevState.uploadHistory.map(item =>
+          item.name === current.name ? { ...item, reviewStatus: "needs_review" as const } : item
+        ) : prevState.uploadHistory,
       };
+    });
+  };
+
+  private readonly handleToepadPointsChange = (points: Point[]): void => {
+    // SVGViewer synchronizes display coordinates from the image-space edit.
+    this.handleScatterDataUpdate(this.state.scatterData, points);
+  };
+
+  private readonly saveCard = (imageSets: ImageSet, card: CardResult): void => {
+    this.setState(prev => {
+      // An asynchronous scan must never attach to a replacement with the same name.
+      const index = prev.images.findIndex(image => image.imageSets === imageSets);
+      if (index < 0) return null;
+      const images = [...prev.images];
+      images[index] = { ...images[index], card };
+      return { images, editRevision: prev.editRevision + 1 };
     });
   };
 
@@ -1159,12 +1253,178 @@ export class MainView extends Component<MainProps, MainState> {
     this.setState((prevState) => ({ measurements, editRevision: prevState.editRevision + 1 }));
   };
 
+  private readonly handleToggleToepadGrid = (): void => {
+    this.setState((prevState) => ({ isToepadGridOn: !prevState.isToepadGridOn }));
+  };
+
+  private readonly handleToggleHistoryCollapse = (): void => {
+    this.setState((prev) => ({ isHistoryCollapsed: !prev.isHistoryCollapsed }));
+  };
+
   private readonly handleToggleEditMode = (): void => {
     this.setState((prevState) => ({ isEditMode: !prevState.isEditMode }));
   };
 
+  private readonly handleZoomToToe = (region: ToepadRegion): void => {
+    if (!region.crop) return;
+
+    if (this.state.activeToepadSlotLabel === region.slot.label) {
+      // Clicking the already active toepad resets zoom back to default full view
+      this.setState({
+        activeToepadSlotLabel: null,
+        zoomTransform: d3.zoomIdentity,
+      });
+      return;
+    }
+
+    if (this.svgViewerRef.current) {
+      const transform = this.svgViewerRef.current.zoomToImageRegion(region.crop);
+      if (transform) {
+        this.setState({
+          activeToepadSlotLabel: region.slot.label,
+          zoomTransform: transform,
+        });
+        return;
+      }
+    }
+
+    // Fallback if svgViewerRef is not currently available
+    const fallbackWidth = 800;
+    const fallbackHeight =
+      this.state.imageHeight && this.state.imageWidth
+        ? fallbackWidth * (this.state.imageHeight / this.state.imageWidth)
+        : 600;
+    const transform = computeZoomTransformForCrop(
+      region.crop,
+      this.state.imageWidth,
+      this.state.imageHeight,
+      fallbackWidth,
+      fallbackHeight
+    );
+    this.setState({
+      activeToepadSlotLabel: region.slot.label,
+      zoomTransform: transform,
+    });
+  };
+
+  public readonly handleApproveAndNext = (): void => {
+    if (this.state.images.length === 0 || this.state.loading) return;
+
+    this.setState((prevState) => {
+      const { currentImageIndex, images, uploadHistory } = prevState;
+      const currentImg = images[currentImageIndex];
+      if (!currentImg) return prevState;
+
+      const updatedImages = images.map((img, i) =>
+        i === currentImageIndex ? { ...img, reviewStatus: "verified" as ReviewStatus } : img
+      );
+      const updatedHistory = uploadHistory.map((item) =>
+        item.name === currentImg.name
+          ? { ...item, reviewStatus: "verified" as ReviewStatus }
+          : item
+      );
+
+      const filtered = updatedImages.filter((img) => {
+        const historyItem = updatedHistory.find((h) => h.name === img.name);
+        return historyItem?.viewType === this.props.selectedViewType;
+      });
+
+      const filteredIdx = filtered.findIndex((img) => img.name === currentImg.name);
+      let nextIndex = currentImageIndex;
+
+      if (filteredIdx >= 0 && filteredIdx < filtered.length - 1) {
+        const nextImg = filtered[filteredIdx + 1];
+        const absoluteIdx = updatedImages.findIndex((img) => img.name === nextImg.name);
+        if (absoluteIdx >= 0) {
+          nextIndex = absoluteIdx;
+        }
+      }
+
+      const nextImage = updatedImages[nextIndex];
+
+      return {
+        ...prevState,
+        images: updatedImages,
+        uploadHistory: updatedHistory,
+        editRevision: prevState.editRevision + Number(currentImg.reviewStatus !== "verified"),
+        zoomTransform: d3.zoomIdentity,
+        currentImageIndex: nextIndex,
+        imageFilename: nextImage.name,
+        scatterData: nextImage.coords,
+        originalScatterData: nextImage.originalCoords,
+        imageSet: nextImage.imageSets,
+        currentImageURL:
+          nextImage.imageSets[prevState.selectedImageVersion] ||
+          nextImage.imageSets.original,
+        needsScaling: true,
+        selectedPoint: null,
+        activeToepadSlotLabel: null,
+        currentBoundingBoxes: nextImage.boundingBoxes || [],
+      };
+    });
+  };
+
+  public readonly handleChangeReviewStatus = (status: ReviewStatus): void => {
+    if (this.state.images.length === 0) return;
+    this.setState((prevState) => {
+      const { currentImageIndex, images, uploadHistory } = prevState;
+      const currentImg = images[currentImageIndex];
+      if (!currentImg) return prevState;
+
+      const updatedImages = images.map((img, i) =>
+        i === currentImageIndex ? { ...img, reviewStatus: status } : img
+      );
+      const updatedHistory = uploadHistory.map((item) =>
+        item.name === currentImg.name ? { ...item, reviewStatus: status } : item
+      );
+
+      return {
+        ...prevState,
+        editRevision: prevState.editRevision + Number(currentImg.reviewStatus !== status),
+        images: updatedImages,
+        uploadHistory: updatedHistory,
+      };
+    });
+  };
+
+  public readonly handleGlobalKeyDown = (e: KeyboardEvent): void => {
+    if (this.props.selectedViewType !== "toepads" || e.repeat || e.defaultPrevented ||
+        e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        (typeof document !== "undefined" && document.querySelector('[aria-modal="true"], dialog[open]'))) return;
+    const target = e.target as HTMLElement | null;
+    if (target) {
+      const tagName = target.tagName ? target.tagName.toLowerCase() : "";
+      if (
+        tagName === "button" || tagName === "a" ||
+        tagName === "input" ||
+        tagName === "textarea" ||
+        tagName === "select" ||
+        target.isContentEditable
+      ) {
+        return;
+      }
+    }
+
+    if (
+      this.state.isMeasurementsAndScaleModalOpen ||
+      this.state.isClearHistoryModalOpen ||
+      this.state.isDeletePredictorModalOpen ||
+      this.state.isFreePredictorPanelOpen ||
+      this.state.isEditMode
+    ) {
+      return;
+    }
+
+    if (e.key === "Enter" || e.key === " ") {
+      if (this.state.images.length > 0 && !this.state.loading) {
+        e.preventDefault();
+        this.handleApproveAndNext();
+      }
+    }
+  };
+
   private readonly handleResetZoom = (): void => {
-    this.setState({ zoomTransform: d3.zoomIdentity });
+    this.setState({ zoomTransform: d3.zoomIdentity, activeToepadSlotLabel: null });
   };
 
   private readonly handleOpenMeasurementsAndScaleModal = (): void => {
@@ -1182,11 +1442,18 @@ export class MainView extends Component<MainProps, MainState> {
   render() {
     const { resolved: theme, preference: themePreference, setPreference: setThemePref } = this.context;
     const mainStyles = getMainViewStyles(theme);
+    const isToepadView = this.props.selectedViewType === "toepads";
+    const currentImage = this.state.images[this.state.currentImageIndex];
+    const showToepadGrid =
+      isToepadView && this.state.isToepadGridOn && this.state.dataFetched && Boolean(this.state.currentImageURL);
     return (
-      <div style={mainStyles.container}>
+      <div className={isToepadView ? "toepad-workspace" : undefined} style={isToepadView
+        ? { ...mainStyles.container, width: "calc(100vw - 4rem)", height: "calc(100vh - 2rem)", minHeight: 700 }
+        : mainStyles.container}>
         {this.state.editRevision !== this.state.exportedRevision && <LandmarkLeaveWarning />}
         {this.state.sessionReady && <SessionInfo onNavigateHome={this.props.onNavigateHome} theme={theme} themePreference={themePreference} onThemeChange={setThemePref} />}
         <Header
+          sessionReady={this.state.sessionReady}
           lizardCount={this.state.lizardCount}
           loading={this.state.loading}
           dataFetched={this.state.dataFetched}
@@ -1208,9 +1475,10 @@ export class MainView extends Component<MainProps, MainState> {
           onToepadPredictorTypeChange={this.handleToepadPredictorTypeChange}
           theme={theme}
         />
-        <div style={mainStyles.mainContentArea}>
+        <div style={{ ...mainStyles.mainContentArea, minHeight: 0 }}>
           {" "}
           <HistoryPanel
+            showReview={isToepadView}
             uploadHistory={this.state.uploadHistory.filter(
               item => item.viewType === this.props.selectedViewType
             )}
@@ -1218,9 +1486,11 @@ export class MainView extends Component<MainProps, MainState> {
             uploadProgress={this.state.uploadProgress}
             onSelectImage={this.changeCurrentImage}
             onLoadFromUploads={this.loadImageFromUploads}
+            isCollapsed={this.state.isHistoryCollapsed}
+            onToggleCollapse={this.handleToggleHistoryCollapse}
             theme={theme}
           />
-          <div style={mainStyles.svgContainer}>
+          <div style={{ ...mainStyles.svgContainer, minWidth: 0 }}>
             {" "}
             <NavigationControls
               currentImageIndex={(() => {
@@ -1235,6 +1505,9 @@ export class MainView extends Component<MainProps, MainState> {
                 return historyItem?.viewType === this.props.selectedViewType;
               }).length}
               loading={this.state.loading}
+              currentReviewStatus={this.state.images[this.state.currentImageIndex]?.reviewStatus}
+              onApproveAndNext={isToepadView ? this.handleApproveAndNext : undefined}
+              onChangeReviewStatus={isToepadView ? this.handleChangeReviewStatus : undefined}
               onPrevious={() => {
                 const filtered = this.state.images.filter((img) => {
                   const historyItem = this.state.uploadHistory.find(h => h.name === img.name);
@@ -1275,6 +1548,8 @@ export class MainView extends Component<MainProps, MainState> {
               isEditMode={this.state.isEditMode}
               onToggleEditMode={this.handleToggleEditMode}
               onResetZoom={this.handleResetZoom}
+              isToepadGridOn={this.state.isToepadGridOn}
+              onToggleToepadGrid={isToepadView ? this.handleToggleToepadGrid : undefined}
               theme={theme}
             />
             {this.props.selectedViewType === "free" && (
@@ -1338,10 +1613,19 @@ export class MainView extends Component<MainProps, MainState> {
                 )}
               </div>
             )}
+            {isToepadView && currentImage && (
+              <CardReader
+                key={currentImage.imageSets.original}
+                filename={currentImage.sourceName ?? currentImage.name}
+                theme={theme}
+                result={currentImage.card}
+                onResult={card => this.saveCard(currentImage.imageSets, card)}
+              />
+            )}
             {/* Display extracted ID for toepad view */}
-            {this.props.selectedViewType === "toepads" && this.state.extractedId && (() => {
+            {this.props.selectedViewType === "toepads" && currentImage?.extractedId && (() => {
               const filenameWithoutExt = this.state.imageFilename?.replace(/\.[^/.]+$/, "") ?? "";
-              const idMismatch = this.state.extractedId !== filenameWithoutExt;
+              const idMismatch = currentImage.extractedId !== filenameWithoutExt;
 
               return (
                 <div style={{
@@ -1356,21 +1640,25 @@ export class MainView extends Component<MainProps, MainState> {
                   fontWeight: "bold",
                 }}>
                   <span>🏷️ Specimen ID:</span>
-                  <span style={{ fontSize: "18px" }}>{this.state.extractedId}</span>
-                  {this.state.extractedIdConfidence !== null && (
+                  <span style={{ fontSize: "18px" }}>{currentImage.extractedId}</span>
+                  {currentImage.extractedIdConfidence !== undefined && (
                     <span style={{
                       fontSize: "12px",
                       backgroundColor: "rgba(255,255,255,0.3)",
                       padding: "2px 8px",
                       borderRadius: "4px",
                     }}>
-                      {(this.state.extractedIdConfidence * 100).toFixed(0)}% conf
+                      {(currentImage.extractedIdConfidence * 100).toFixed(0)}% conf
                     </span>
                   )}
                   {idMismatch && (
                     <button
                       onClick={() => {
-                        const newName = `${this.state.extractedId}.jpg`;
+                        const newName = `${currentImage.extractedId}.jpg`;
+                        if (this.state.uploadHistory.some(item => ExportService.baseName(item.name) === currentImage.extractedId)) {
+                          alert("Another specimen already uses this name.");
+                          return;
+                        }
                         const oldName = this.state.imageFilename;
                         this.setState((prevState) => {
                           const updatedImages = [...prevState.images];
@@ -1378,6 +1666,7 @@ export class MainView extends Component<MainProps, MainState> {
                           if (currentIndex >= 0 && currentIndex < updatedImages.length) {
                             updatedImages[currentIndex] = {
                               ...updatedImages[currentIndex],
+                              sourceName: currentImage.sourceName ?? currentImage.name,
                               name: newName,
                             };
                           }
@@ -1389,6 +1678,7 @@ export class MainView extends Component<MainProps, MainState> {
                           return {
                             images: updatedImages,
                             uploadHistory: updatedHistory,
+                            editRevision: prevState.editRevision + 1,
                             imageFilename: newName,
                           };
                         });
@@ -1411,39 +1701,96 @@ export class MainView extends Component<MainProps, MainState> {
                 </div>
               );
             })()}
-            <div style={{
-              overflow: "auto",
-              height: "100%",
-            }}>
-              <SVGViewer
-                selectedViewType={this.props.selectedViewType}
-                dataFetched={this.state.dataFetched}
-                loading={this.state.loading}
-                dataLoading={this.state.dataLoading}
-                dataError={this.state.dataError}
-                uploadHistory={this.state.uploadHistory.filter(
-                  item => item.viewType === this.props.selectedViewType || !item.viewType
-                )}
-                scatterData={this.state.scatterData}
-                originalScatterData={this.state.originalScatterData}
-                selectedPoint={this.state.selectedPoint}
-                needsScaling={this.state.needsScaling}
-                currentImageURL={this.state.currentImageURL}
-                imageWidth={this.state.imageWidth}
-                imageHeight={this.state.imageHeight}
-                zoomTransform={this.state.zoomTransform}
-                onPointSelect={this.handlePointSelect}
-                onScatterDataUpdate={this.handleScatterDataUpdate}
-                onScalingComplete={this.handleScalingComplete}
-                onZoomChange={this.handleZoomChange}
-                isEditMode={this.state.isEditMode}
-                onToggleEditMode={this.handleToggleEditMode}
-                onResetZoom={this.handleResetZoom}
-                isModalOpen={this.state.isMeasurementsAndScaleModalOpen}
-                boundingBoxes={this.state.currentBoundingBoxes}
-                fitToContainerWidth={this.props.selectedViewType === "toepads"}
-                theme={theme}
-              />
+            {/* Viewer area: Displays SVGViewer, and when toepad grid is active, shows ToepadPanels side-by-side on the right */}
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: showToepadGrid ? 16 : 0,
+                marginTop: showToepadGrid ? 10 : 0,
+                flex: 1,
+                minHeight: 0,
+                overflow: "hidden",
+              }}
+            >
+              {/* Left: Whole lizard image viewer */}
+              <div
+                style={{
+                  flex: showToepadGrid ? "1 1 auto" : "1 1 100%",
+                  minWidth: 0,
+                  height: "100%",
+                  overflow: "auto",
+                }}
+              >
+                <SVGViewer
+                  ref={this.svgViewerRef}
+                  selectedViewType={this.props.selectedViewType}
+                  dataFetched={this.state.dataFetched}
+                  loading={this.state.loading}
+                  dataLoading={this.state.dataLoading}
+                  dataError={this.state.dataError}
+                  uploadHistory={this.state.uploadHistory.filter(
+                    item => item.viewType === this.props.selectedViewType || !item.viewType
+                  )}
+                  scatterData={this.state.scatterData}
+                  originalScatterData={this.state.originalScatterData}
+                  selectedPoint={this.state.selectedPoint}
+                  needsScaling={this.state.needsScaling}
+                  currentImageURL={this.state.currentImageURL}
+                  imageWidth={this.state.imageWidth}
+                  imageHeight={this.state.imageHeight}
+                  zoomTransform={this.state.zoomTransform}
+                  onPointSelect={this.handlePointSelect}
+                  onScatterDataUpdate={this.handleScatterDataUpdate}
+                  onScalingComplete={this.handleScalingComplete}
+                  onZoomChange={this.handleZoomChange}
+                  isEditMode={this.state.isEditMode}
+                  onToggleEditMode={this.handleToggleEditMode}
+                  onResetZoom={this.handleResetZoom}
+                  isModalOpen={this.state.isMeasurementsAndScaleModalOpen}
+                  boundingBoxes={this.state.currentBoundingBoxes}
+                  fitToContainerWidth={this.props.selectedViewType === "toepads"}
+                  maxWidth={
+                    showToepadGrid
+                      ? Math.round(
+                          window.innerWidth *
+                            (this.state.isHistoryCollapsed ? 0.6 : 0.45)
+                        )
+                      : undefined
+                  }
+                  theme={theme}
+                />
+              </div>
+
+              {/* Right: Side-by-side 2x2 toepad close-up grid */}
+              {showToepadGrid && (
+                <div
+                  style={{
+                    flex: "0 0 auto",
+                    width: "clamp(400px, min(38vw, 100vh - 535px), 640px)",
+                    maxHeight: "100%",
+                    overflowY: "auto",
+                    paddingRight: 4,
+                  }}
+                >
+                  <ToepadPanels
+                    imageURL={this.state.currentImageURL}
+                    imageWidth={this.state.imageWidth}
+                    imageHeight={this.state.imageHeight}
+                    points={this.state.originalScatterData}
+                    boundingBoxes={this.state.currentBoundingBoxes}
+                    selectedPoint={this.state.selectedPoint}
+                    isEditMode={this.state.isEditMode}
+                    onToggleEditMode={this.handleToggleEditMode}
+                    onPointSelect={this.handlePointSelect}
+                    onPointsChange={this.handleToepadPointsChange}
+                    onZoomToToe={this.handleZoomToToe}
+                    activeSlotLabel={this.state.activeToepadSlotLabel}
+                    theme={theme}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>

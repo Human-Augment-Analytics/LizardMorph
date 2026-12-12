@@ -12,6 +12,7 @@ export function getImageVersionControlsStyles(theme: ResolvedTheme) {
       justifyContent: "center",
       padding: "5px",
       flexDirection: "row",
+      flexWrap: "wrap",
       alignItems: "center",
     } as CSSProperties,
 

@@ -25,10 +25,10 @@ export class MeasurementsAndScalePanel extends Component<MeasurementsAndScalePan
       prevProps.points !== this.props.points
     ) {
       const updatedMeasurements = this.props.measurements.map((measurement) => {
-        const pointA = measurement.pointAId
+        const pointA = measurement.pointAId != null
           ? this.props.points.find((p) => p.id === measurement.pointAId) || null
           : null;
-        const pointB = measurement.pointBId
+        const pointB = measurement.pointBId != null
           ? this.props.points.find((p) => p.id === measurement.pointBId) || null
           : null;
 

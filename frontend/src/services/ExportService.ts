@@ -1,3 +1,4 @@
+import type { CardResult } from "./CardReader";
 import JSZip from "jszip";
 import type { Point } from "../models/Point";
 import { ApiService } from "./ApiService";
@@ -29,9 +30,10 @@ export class ExportService {
   static createCsvContent(
     measurements: Measurement[],
     scaleSettings: ScaleSettings,
-    images: Array<{ name: string; coords: Point[] }>
+    images: Array<{ name: string; coords: Point[]; reviewStatus?: string }>
   ): string {
-    let csvContent = "Measurement,Image,Point A,Point B,Distance,Units\n";
+    const includeReview = images.some(image => image.reviewStatus !== undefined);
+    let csvContent = `Measurement,Image,${includeReview ? "Review Status," : ""}Point A,Point B,Distance,Units\n`;
 
     images.forEach((image) => {
       // Generate all pairwise combinations of landmarks
@@ -50,12 +52,14 @@ export class ExportService {
             );
             // Check if there's a custom label for this measurement
             const customMeasurement = measurements.find(
-              (m) => m.pointAId === pointA.id && m.pointBId === pointB.id
+              (m) => (m.pointAId === pointA.id && m.pointBId === pointB.id) ||
+                (m.pointAId === pointB.id && m.pointBId === pointA.id)
             );
             const label = customMeasurement?.label || `Landmark ${pointA.id + 1}-${pointB.id + 1}`;
             csvContent += [
               label,
               image.name,
+              ...(includeReview ? [image.reviewStatus ?? "unreviewed"] : []),
               pointA.id + 1,
               pointB.id + 1,
               distance === null || Number.isNaN(distance) ? "N/A" : distance.toFixed(3),
@@ -135,6 +139,9 @@ export class ExportService {
       name: string;
       coords: Point[];
       originalCoords?: Point[];
+      reviewStatus?: string;
+      sourceName?: string;
+      card?: CardResult;
       model_provenance?: Record<string, unknown>;
       imageSets: { original: string };
     }>,
@@ -156,15 +163,20 @@ export class ExportService {
 
       const payload = {
         coords: originalCoords,
-        name: images[i].name
+        name: images[i].sourceName ?? images[i].name
       };
 
       const processPromise = (async (): Promise<{ name: string; tpsContent: string; imageBlob?: Blob }> => {
         try {
-          const tpsContent = this.createTpsContent(originalCoords, payload.name);
+          const tpsContent = this.createTpsContent(originalCoords, images[i].name);
 
+          // A card-only upload has no landmarks to annotate. The annotation
+          // endpoint rejects empty arrays, but the card and review still export.
+          if (images[i].reviewStatus && originalCoords.length === 0) {
+            return { name: images[i].name, tpsContent: "" };
+          }
           const result = await ApiService.exportScatterData(payload);
-          console.log(`Processed data for ${payload.name}:`, result);
+          console.log(`Processed data for ${images[i].name}:`, result);
 
           let imageBlob: Blob | undefined;
           if (result.image_urls && result.image_urls.length > 0) {
@@ -177,29 +189,29 @@ export class ExportService {
             try {
               imageBlob = await ApiService.downloadAnnotatedImage(imageUrl);
             } catch (imageError) {
-              console.warn(`Failed to fetch annotated image for ${payload.name}:`, imageError);
+              console.warn(`Failed to fetch annotated image for ${images[i].name}:`, imageError);
             }
           } else {
-            console.warn(`Backend processing failed for ${payload.name}, but continuing with TPS file`);
+            console.warn(`Backend processing failed for ${images[i].name}, but continuing with TPS file`);
           }
           if (!imageBlob) {
             try {
-              imageBlob = await createImageWithPointsBlob(i, payload.name);
+              imageBlob = await createImageWithPointsBlob(i, images[i].name);
             } catch (overlayError) {
-              console.warn(`Failed to create overlay image for ${payload.name}:`, overlayError);
+              console.warn(`Failed to create overlay image for ${images[i].name}:`, overlayError);
             }
           }
 
           return {
-            name: payload.name,
+            name: images[i].name,
             tpsContent,
             imageBlob
           };
         } catch (error) {
-          console.error(`Error processing ${payload.name}:`, error);
-          const tpsContent = this.createTpsContent(originalCoords, payload.name);
+          console.error(`Error processing ${images[i].name}:`, error);
+          const tpsContent = this.createTpsContent(originalCoords, images[i].name);
           return {
-            name: payload.name,
+            name: images[i].name,
             tpsContent
           };
         }
@@ -223,7 +235,7 @@ export class ExportService {
       successfulResults.forEach(result => {
         const baseName = this.baseName(result.name);
         
-        zip.file(`${baseName}.tps`, result.tpsContent);
+        if (result.tpsContent) zip.file(`${baseName}.tps`, result.tpsContent);
         const image = images.find(image => image.name === result.name);
         if (image?.model_provenance) {
           zip.file(`${baseName}.model.json`, JSON.stringify(image.model_provenance, null, 2));
@@ -232,8 +244,41 @@ export class ExportService {
           zip.file(`annotated_${baseName}.png`, result.imageBlob);
         }
       });
-      const allOriginalCoords = images.map((image, i) => i === currentIndex ? originalScatterData : image.originalCoords || image.coords);
-      const csvContent = this.createCsvContent(measurements, scaleSettings, images.map((img, i) => ({ name: img.name, coords: allOriginalCoords[i] })));
+      const csvContent = this.createCsvContent(measurements, scaleSettings, images.map((img, i) => ({
+        name: img.name,
+        coords: i === currentIndex ? originalScatterData : img.originalCoords ?? img.coords,
+        reviewStatus: img.reviewStatus,
+      })));
+      // A specimen with no landmark pairs still needs a row in the review log.
+      if (images.some(image => image.reviewStatus)) {
+        const rows = images.map(image => [image.name, image.sourceName ?? image.name, image.reviewStatus ?? "unreviewed"]);
+        // TPS rows follow the source order. Landmark IDs instead follow digit
+        // identity, so keep an explicit map even for incomplete detections.
+        const mapping = images.flatMap((image, i) =>
+          (i === currentIndex ? originalScatterData : image.originalCoords ?? image.coords)
+            .map((point, index) => [image.name, index + 1, point.id + 1])
+        );
+        zip.file("landmarks.csv", [["Image", "TPS row", "Landmark"], ...mapping]
+          .map(row => row.map(escapeCsvField).join(",")).join("\n") + "\n");
+        zip.file("review.csv", [["Image", "Source", "Review Status"], ...rows]
+          .map(row => row.map(escapeCsvField).join(",")).join("\n") + "\n");
+      }
+      const cards = images.flatMap(({ name, card }) => card ? [{ name, ...card }] : []);
+      if (cards.length) {
+        const fields = [...new Set(cards.flatMap(card => Object.keys(card.entries)))];
+        const rows = cards.map(({ name, scan, entries }) => [
+          name, scan.scan_id, ...fields.map(field => {
+            const value = entries[field];
+            if (value === null) return "uncertain";
+            const text = String(value ?? "");
+            // Treat handwriting as text in spreadsheets. Preserve exact values in JSON.
+            return /^[\s]*[=+@-]/.test(text) ? "'" + text : text;
+          }),
+        ]);
+        zip.file("cards.csv", [["Image", "scan_id", ...fields], ...rows]
+          .map(row => row.map(escapeCsvField).join(",")).join("\n") + "\n");
+        zip.file("cards.json", JSON.stringify(cards.map(({ name, scan, entries }) => ({ name, scan, entries })), null, 2));
+      }
       zip.file("measurements.csv", csvContent);
       const zipBlob = await zip.generateAsync({ type: 'blob' });
       await this.downloadFile(zipBlob, `lizard_analysis_${new Date().toISOString().split('T')[0]}.zip`);

@@ -27,10 +27,11 @@ if ENABLE_ID_OCR:
         id_extractor = None
 
 if __package__:
-    from backend import predictor_library, utils, visual_individual_performance, xray_preprocessing
+    from backend import card_reader, predictor_library, utils, visual_individual_performance, xray_preprocessing
     from backend.export_handler import ExportHandler
     from backend.session_manager import SessionManager
 else:
+    import card_reader
     import predictor_library
     import utils
     import visual_individual_performance
@@ -632,17 +633,25 @@ _cached_yolo_model = None
 _yolo_model_lock = threading.Lock()
 
 
+def _ort_detector(path):
+    # Match utils.py's import so its isinstance check also works under flask --app.
+    if __package__:
+        from .ort_inference import OrtYoloDetector
+    else:
+        from ort_inference import OrtYoloDetector
+    return OrtYoloDetector(path)
+
+
 def _load_yolo_model():
     if not TOEPAD_YOLO_MODEL or not os.path.exists(TOEPAD_YOLO_MODEL):
         return None
     use_ort = os.environ.get("USE_ORT_QUANTIZED", "").lower() in ("true", "1", "yes")
     if use_ort:
-        from ort_inference import OrtYoloDetector
         base, ext = os.path.splitext(TOEPAD_YOLO_MODEL)
         int8_path = f"{base}_int8{ext}"
         if os.path.exists(int8_path):
             logger.info(f"Loading ORT INT8 model: {int8_path}")
-            model = OrtYoloDetector(int8_path)
+            model = _ort_detector(int8_path)
             logger.info("ORT INT8 model loaded and cached")
             return model
         logger.warning(f"INT8 model not found at {int8_path}, falling back")
@@ -653,9 +662,8 @@ def _load_yolo_model():
         logger.info("YOLO model loaded and cached")
         return model
     except ImportError:
-        from ort_inference import OrtYoloDetector
         logger.info(f"ultralytics not available, using ORT: {TOEPAD_YOLO_MODEL}")
-        model = OrtYoloDetector(TOEPAD_YOLO_MODEL)
+        model = _ort_detector(TOEPAD_YOLO_MODEL)
         logger.info("ORT YOLO model loaded and cached")
         return model
 
@@ -1662,8 +1670,16 @@ def upload():
                     session_data["inverted_folder"], f"inverted_{unique_name}"
                 )
 
-                image.save(image_path)
-                
+                if view_type.lower() in ("toepad", "toepads"):
+                    # Protect existing scans across tabs and extension aliases.
+                    try:
+                        with open(image_path, "xb") as target:
+                            image.save(target)
+                    except FileExistsError:
+                        return jsonify({"error": f"{unique_name} already exists. Rename the scan before uploading."}), 409
+                else:
+                    image.save(image_path)
+
                 # Update session metadata with view type for this image
                 session_manager.update_image_view_type(session_id, unique_name, view_type)
 
@@ -2805,6 +2821,14 @@ def github_webhook():
     except Exception as e:
         logger.error(f"Webhook error: {str(e)}", exc_info=True)
         return jsonify({"error": f"Webhook processing error: {str(e)}"}), 500
+
+@app.route("/read_card", methods=["GET", "POST"])
+@app.route("/api/read_card", methods=["GET", "POST"])
+@cross_origin()
+@track_metrics
+def read_card():
+    return card_reader.read_card(lambda: get_session_folders(get_session_id())["upload_folder"])
+
 
 @app.route("/extract_id", methods=["POST"])
 @app.route("/api/extract_id", methods=["POST"])

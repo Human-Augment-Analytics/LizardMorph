@@ -31,7 +31,17 @@ export class SessionService {
   /**
    * Initialize session - reuse existing session if available, otherwise start new one
    */
-  static async initializeSession(): Promise<string> {
+  private static initializing: Promise<string> | null = null;
+
+  static initializeSession(): Promise<string> {
+    // StrictMode can mount the editor twice before the first session is ready.
+    this.initializing ??= this.restoreOrStartSession().finally(() => {
+      this.initializing = null;
+    });
+    return this.initializing;
+  }
+
+  private static async restoreOrStartSession(): Promise<string> {
     // Check if we have a cached session ID
     const cachedSessionId = this.getStoredSessionId();
     const cachedTimestamp = this.getStoredTimestamp();

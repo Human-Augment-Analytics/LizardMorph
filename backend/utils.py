@@ -1048,7 +1048,7 @@ def predictions_to_xml_single_with_yolo(image_path: str, output: str,
                     survivors.append(det)
                 return survivors[0] if survivors else None
 
-            def _generate_landmark_xml(landmarks_global, label=None, box_idx=0):
+            def _generate_landmark_xml(landmarks_global, label, box_idx, confidence):
                 """Generate XML box element from landmark coordinates with unique IDs."""
                 min_lx, min_ly = np.min(landmarks_global, axis=0)
                 max_lx, max_ly = np.max(landmarks_global, axis=0)
@@ -1062,6 +1062,7 @@ def predictions_to_xml_single_with_yolo(image_path: str, output: str,
                 box_xml.set('height', str(max(1, int(bbox_h))))
                 if label:
                     box_xml.set('label', label)
+                    box_xml.set('confidence', str(confidence))
 
                 for pt_i, point in enumerate(landmarks_global):
                     part = ET.SubElement(box_xml, 'part')
@@ -1171,6 +1172,7 @@ def predictions_to_xml_single_with_yolo(image_path: str, output: str,
                         box_xml.set("width", str(max(1, int(detected_rect.width()))))
                         box_xml.set("height", str(max(1, int(detected_rect.height()))))
                         box_xml.set("label", "ruler")
+                        box_xml.set("confidence", str(best_det["conf"]))
                         
                         obb_wh = best_det['obb_wh']
                         ruler_pixel_width = max(obb_wh[0], obb_wh[1])
@@ -1221,6 +1223,7 @@ def predictions_to_xml_single_with_yolo(image_path: str, output: str,
                         box_xml.set("width", str(max(1, int(detected_rect.width()))))
                         box_xml.set("height", str(max(1, int(detected_rect.height()))))
                         box_xml.set("label", "id")
+                        box_xml.set("confidence", str(best_det["conf"]))
                         image_e.append(box_xml)
                         obj_count += 1
                         
@@ -1230,7 +1233,7 @@ def predictions_to_xml_single_with_yolo(image_path: str, output: str,
                          if curr_predictor:
                               landmarks_global = _predict_toepad_crop(curr_predictor, img_raw_bgr, best_det['corners'],
                                   finger_predictor_path if 'finger' in category else toe_predictor_path, padding_ratio)
-                              image_e.append(_generate_landmark_xml(landmarks_global, label=category, box_idx=obj_count))
+                              image_e.append(_generate_landmark_xml(landmarks_global, label=category, box_idx=obj_count, confidence=best_det['conf']))
                               obj_count += 1
                          else:
                               print(f"WARNING: No predictor for {category}, SKIPPING!")
@@ -1250,7 +1253,7 @@ def predictions_to_xml_single_with_yolo(image_path: str, output: str,
                              landmarks_global = landmarks_flipped.copy()
                              landmarks_global[:, 1] = h_img - 1 - landmarks_flipped[:, 1]
                              
-                             image_e.append(_generate_landmark_xml(landmarks_global, label=category, box_idx=obj_count))
+                             image_e.append(_generate_landmark_xml(landmarks_global, label=category, box_idx=obj_count, confidence=best_det['conf']))
                              obj_count += 1
                 except Exception as e:
                     print(f"Error processing category {category}: {e}")
@@ -1763,7 +1766,7 @@ def predictions_to_xml_single_from_client_annotations(image_path: str, output: s
             survivors.append(det)
         return survivors[0] if survivors else None
 
-    def _generate_landmark_xml(landmarks_global, label=None, box_idx=0):
+    def _generate_landmark_xml(landmarks_global, label, box_idx, confidence):
         """Generate XML box element from landmark coordinates with unique IDs."""
         min_lx, min_ly = np.min(landmarks_global, axis=0)
         max_lx, max_ly = np.max(landmarks_global, axis=0)
@@ -1777,6 +1780,7 @@ def predictions_to_xml_single_from_client_annotations(image_path: str, output: s
         box_xml.set('height', str(int(bbox_h)))
         if label:
             box_xml.set('label', label)
+            box_xml.set('confidence', str(confidence))
 
         for pt_i, point in enumerate(landmarks_global):
             part = ET.SubElement(box_xml, 'part')
@@ -1842,6 +1846,7 @@ def predictions_to_xml_single_from_client_annotations(image_path: str, output: s
                 box_xml.set("width", str(max(1, int(detected_rect.width()))))
                 box_xml.set("height", str(max(1, int(detected_rect.height()))))
                 box_xml.set("label", "ruler")
+                box_xml.set("confidence", str(best_det["conf"]))
                 
                 obb_wh = best_det['obb_wh']
                 ruler_pixel_width = max(obb_wh[0], obb_wh[1])
@@ -1889,6 +1894,7 @@ def predictions_to_xml_single_from_client_annotations(image_path: str, output: s
                 box_xml.set("width", str(max(1, int(detected_rect.width()))))
                 box_xml.set("height", str(max(1, int(detected_rect.height()))))
                 box_xml.set("label", "id")
+                box_xml.set("confidence", str(best_det["conf"]))
                 image_e.append(box_xml)
                 obj_count += 1
                 
@@ -1897,7 +1903,7 @@ def predictions_to_xml_single_from_client_annotations(image_path: str, output: s
                 if curr_predictor:
                      landmarks_global = _predict_toepad_crop(curr_predictor, img_raw_bgr, best_det['corners'],
                                   finger_predictor_path if 'finger' in category else toe_predictor_path, padding_ratio)
-                     image_e.append(_generate_landmark_xml(landmarks_global, label=category, box_idx=obj_count))
+                     image_e.append(_generate_landmark_xml(landmarks_global, label=category, box_idx=obj_count, confidence=best_det['conf']))
                      obj_count += 1
 
             elif category in ['up_finger', 'up_toe']:
@@ -1915,7 +1921,7 @@ def predictions_to_xml_single_from_client_annotations(image_path: str, output: s
                          finger_predictor_path if 'finger' in category else toe_predictor_path,
                          padding_ratio)
                      landmarks_global[:, 1] = h_img - 1 - landmarks_global[:, 1]
-                     image_e.append(_generate_landmark_xml(landmarks_global, label=category, box_idx=obj_count))
+                     image_e.append(_generate_landmark_xml(landmarks_global, label=category, box_idx=obj_count, confidence=best_det['conf']))
                      obj_count += 1
 
         except Exception as e:

@@ -48,6 +48,8 @@ def parse_xml_for_frontend(file_path):
                 "height": float(box.get('height', 0)),
                 "label": label
             }
+            if box.get("confidence") is not None:
+                box_data["confidence"] = float(box.get("confidence"))
             bounding_boxes.append(box_data)
             
             box_idx = len(bounding_boxes) - 1
