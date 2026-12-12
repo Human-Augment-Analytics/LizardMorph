@@ -102,3 +102,10 @@ test-frontend:
 
 lint:
 	npm --prefix frontend run lint
+
+.PHONY: setup-toepad-demo dev-toepad-demo
+setup-toepad-demo:
+	bash scripts/toepad-demo.sh setup
+
+dev-toepad-demo:
+	bash scripts/toepad-demo.sh dev

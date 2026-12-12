@@ -9,6 +9,10 @@ Porto, A. and Voje, K.L., 2020. ML‐morph: A fast, accurate and general approac
 
 ## Review a batch of toepad scans
 
+[Reproduce the Spring 2026 tag demo](docs/card-ocr.md) with a blank form and
+public model files. The guide covers setup, a correction, and the two files
+to check after export. No lab scans or cluster account are needed to try it.
+
 1. Choose **Toepad View** and **Upload Toepad Scans**. Give each scan a distinct filename stem. For example, `A.png` and `A.jpg` would share the same stored name.
 2. Turn **Toepad Grid** on. Click a digit to center it on the full image, or use its enlarge button to inspect it in a dialog. **Edit Points** lets you drag a landmark in either view. Hold Shift or Alt to pan or zoom while editing. Use Ctrl+Z or ⌘Z to undo.
 3. Check **Needs Review** for missing digits or detection confidence below 0.50. Confirm the ruler and the points on each digit. **Approve & Next** verifies the current specimen and advances through loaded images. Space or Enter does the same outside edit mode when no control has focus. Moving a verified landmark returns the specimen to **Needs Review**.
